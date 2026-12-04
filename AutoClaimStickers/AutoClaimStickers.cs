@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Collections.Immutable;
+using System.ComponentModel;
 using System.Globalization;
 using System.Linq;
 using System.Text.Json;
@@ -13,6 +14,7 @@ using ArchiSteamFarm.Localization;
 using ArchiSteamFarm.Plugins.Interfaces;
 using ArchiSteamFarm.Steam;
 using ArchiSteamFarm.Steam.Integration;
+using ArchiSteamFarm.Storage;
 using ArchiSteamFarm.Web.GitHub;
 using ArchiSteamFarm.Web.GitHub.Data;
 using ArchiSteamFarm.Web.Responses;
@@ -37,11 +39,11 @@ internal sealed partial class AutoClaimStickers : IASF, IGitHubPluginUpdates, ID
 	[GeneratedRegex(@"\[ASFMaximumVersion\]:(\d+\.\d+\.\d+\.\d+)")]
 	private static partial Regex ASFMaximumVersionRegex();
 
-	public Task OnLoaded() {
+	public Task OnLoaded(CancellationToken cancellationToken = default) {
 		AutoClaimTimer = new(OnAutoClaimTimer);
 		return Task.CompletedTask;
 	}
-	public Task OnASFInit(IReadOnlyDictionary<string, JsonElement>? additionalConfigProperties = null) {
+	public Task OnASFInit(IReadOnlyDictionary<string, JsonElement>? additionalConfigProperties = null, CancellationToken cancellationToken = default) {
 		if (AutoClaimTimer == null) {
 			throw new InvalidOperationException(nameof(AutoClaimTimer));
 		}
@@ -141,7 +143,7 @@ internal sealed partial class AutoClaimStickers : IASF, IGitHubPluginUpdates, ID
 	}
 	private static async Task<(bool success, ClaimItemResponse? response)> ClaimItem(Bot bot, string token) {
 		Uri uri = new(SteamApiURL, $"/ISaleItemRewardsService/ClaimItem/v1?access_token={token}");
-		ObjectResponse<ClaimItemData>? response = await bot.ArchiWebHandler.UrlPostToJsonObjectWithSession<ClaimItemData>(uri, data: null, referer: RefererURL, session: ArchiWebHandler.ESession.None).ConfigureAwait(false);
+		ObjectResponse<ClaimItemData>? response = await bot.ArchiWebHandler.UrlPostToJsonObjectWithSession<ClaimItemData>(uri, data: null, referer: RefererURL, session: EWebSessionFormat.None).ConfigureAwait(false);
 		if (response == null || !response.StatusCode.IsSuccessCode()) {
 			return (false, response?.Content?.Response);
 		}
@@ -149,19 +151,22 @@ internal sealed partial class AutoClaimStickers : IASF, IGitHubPluginUpdates, ID
 		return (!string.IsNullOrWhiteSpace(result?.Response?.CommunityItemId), result?.Response);
 	}
 	private async void OnAutoClaimTimer(object? state = null) => await AutoClaim().ConfigureAwait(false);
-	public async Task<Uri?> GetTargetReleaseURL(Version asfVersion, string asfVariant, bool asfUpdate, bool stable, bool forced) {
+	public async Task<Uri?> GetTargetReleaseURL(Version asfVersion, string asfVariant, bool asfUpdate, EUpdateChannel updateChannel, bool forced, CancellationToken cancellationToken = default) {
 		ArgumentNullException.ThrowIfNull(asfVersion);
 		ArgumentException.ThrowIfNullOrEmpty(asfVariant);
+		if (!Enum.IsDefined(updateChannel)) {
+			throw new InvalidEnumArgumentException(nameof(updateChannel), (int) updateChannel, typeof(EUpdateChannel));
+		}
 		if (string.IsNullOrEmpty(RepositoryName)) {
 			ASF.ArchiLogger.LogGenericError(string.Format(CultureInfo.CurrentCulture, Strings.WarningFailedWithError, nameof(RepositoryName)));
 			return null;
 		}
-		ImmutableList<ReleaseResponse>? releases = await GitHubService.GetReleases(RepositoryName, 100).ConfigureAwait(false);
+		ImmutableList<ReleaseResponse>? releases = await GitHubService.GetReleases(RepositoryName, 100, cancellationToken).ConfigureAwait(false);
 		if (releases == null) {
 			return null;
 		}
 		foreach (ReleaseResponse release in releases) {
-			if (!stable || !release.IsPreRelease) {
+			if (updateChannel != EUpdateChannel.Stable || !release.IsPreRelease) {
 				Version newVersion = new(release.Tag);
 				if (!forced) {
 					if (Version >= newVersion) {
@@ -186,7 +191,7 @@ internal sealed partial class AutoClaimStickers : IASF, IGitHubPluginUpdates, ID
 				if (release.Assets.Count == 0) {
 					continue;
 				}
-				ReleaseAsset? asset = await ((IGitHubPluginUpdates) this).GetTargetReleaseAsset(asfVersion, asfVariant, newVersion, release.Assets).ConfigureAwait(false);
+				ReleaseAsset? asset = await ((IGitHubPluginUpdates) this).GetTargetReleaseAsset(asfVersion, asfVariant, newVersion, release.Assets, cancellationToken).ConfigureAwait(false);
 				if ((asset == null) || !release.Assets.Contains(asset)) {
 					continue;
 				}
